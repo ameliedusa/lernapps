@@ -20,14 +20,84 @@ for (const m of MODULES) {
   m.allQuiz = m.chapters.flatMap(c => c.quiz);
 }
 
-/* ---------- Speicher (Leitner-System) ---------- */
-const KEY = 'lernen.v1';
+/* ---------- Profile & Speicher (Leitner-System) ---------- */
+const CFG = window.LERNEN_CONFIG || { users: [{ name: 'Amelie', color: '#ff375f' }, { name: 'Lara', color: '#0a84ff' }] };
+const USERS = CFG.users;
+const userInfo = n => USERS.find(u => u.name === n) || { name: n, color: '#8e8e93' };
+const ls = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+let USER = USERS.some(u => u.name === ls.get('lernen.user')) ? ls.get('lernen.user') : null;
+const keyFor = u => 'lernen.v1.' + u;
 const INTERVALS = [0, 1, 2, 4, 8, 16, 32]; // Tage je Box
-let S;
-try { S = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { S = {}; }
-S.cards ||= {}; S.quiz ||= {}; S.days ||= {};
-function theme() { try { return localStorage.getItem('lernen.theme') || 'auto'; } catch { return 'auto'; } }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} }
+let S = emptyState();
+function emptyState() { return { cards: {}, quiz: {}, days: {} }; }
+function loadUser(u) {
+  let st = null;
+  try { st = JSON.parse(ls.get(keyFor(u))); } catch {}
+  if (!st) { // Fortschritt aus der Zeit vor den Profilen übernehmen (einmalig)
+    try { const old = JSON.parse(ls.get('lernen.v1')); if (old && old.cards) { st = old; ls.set(keyFor(u), JSON.stringify(old)); if (ls.get(keyFor(u))) localStorage.removeItem('lernen.v1'); } } catch {}
+  }
+  S = Object.assign(emptyState(), st || {});
+}
+if (USER) loadUser(USER);
+function theme() { return ls.get('lernen.theme') || 'auto'; }
+function save() { if (!USER) return; ls.set(keyFor(USER), JSON.stringify(S)); Sync.schedule(); }
+
+/* ---------- Abgleich mit Supabase ---------- */
+const Sync = {
+  on: !!(CFG.supabaseUrl && CFG.supabaseKey),
+  timer: null, last: null, error: null,
+  headers(extra) { // neue Schlüssel (sb_publishable_…) nur als apikey, alte JWT-Schlüssel zusätzlich als Bearer
+    const h = { apikey: CFG.supabaseKey, 'Content-Type': 'application/json' };
+    if (CFG.supabaseKey.startsWith('eyJ')) h.Authorization = 'Bearer ' + CFG.supabaseKey;
+    return Object.assign(h, extra || {});
+  },
+  url(q) { return CFG.supabaseUrl.replace(/\/$/, '') + '/rest/v1/lernstand' + q; },
+  schedule() { if (!this.on) return; clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 1500); },
+  async push() {
+    if (!this.on || !USER) return;
+    try {
+      const r = await fetch(this.url(''), { method: 'POST', headers: this.headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify([{ name: USER, state: S, summary: summary(), updated_at: new Date().toISOString() }]) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      this.last = Date.now(); this.error = null;
+    } catch (e) { this.error = String(e.message || e); }
+  },
+  async pull() { // eigenen Stand vom Server holen und mit dem lokalen zusammenführen
+    if (!this.on || !USER) return false;
+    try {
+      const r = await fetch(this.url('?select=state&name=eq.' + encodeURIComponent(USER)), { headers: this.headers() });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const rows = await r.json();
+      if (rows[0] && rows[0].state) { S = mergeState(S, rows[0].state); ls.set(keyFor(USER), JSON.stringify(S)); }
+      this.last = Date.now(); this.error = null;
+      return true;
+    } catch (e) { this.error = String(e.message || e); return false; }
+  },
+  async all() { // Zusammenfassungen aller Profile fürs Ranking
+    if (!this.on) return null;
+    try {
+      const r = await fetch(this.url('?select=name,summary,updated_at'), { headers: this.headers() });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      this.error = null; return await r.json();
+    } catch (e) { this.error = String(e.message || e); return null; }
+  }
+};
+function mergeState(a, b) {
+  const out = emptyState();
+  for (const src of [a, b]) for (const [id, st] of Object.entries(src.cards || {})) {
+    const cur = out.cards[id];
+    if (!cur || (st.t || 0) > (cur.t || 0) || ((st.t || 0) === (cur.t || 0) && (st.n || 0) > (cur.n || 0))) out.cards[id] = st;
+  }
+  for (const src of [a, b]) for (const [d, n] of Object.entries(src.days || {})) out.days[d] = Math.max(out.days[d] || 0, n);
+  for (const src of [a, b]) for (const [m, q] of Object.entries(src.quiz || {})) {
+    const cur = out.quiz[m] || { a: 0, c: 0 };
+    out.quiz[m] = (q.a || 0) >= cur.a ? { a: q.a || 0, c: q.c || 0 } : cur;
+  }
+  return out;
+}
 const DAY = 864e5;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -60,7 +130,7 @@ function intervalLabel(card, level) {
 function grade(card, level) {
   const st = S.cards[card.id] || { b: 0, d: 0, n: 0 };
   const { b, days } = schedule(card, level);
-  st.n++; st.b = b; st.g = level;
+  st.n++; st.b = b; st.g = level; st.t = Date.now();
   st.d = days ? Date.now() + days * DAY - 3600e3 : Date.now() + 60e3 * 5;
   S.cards[card.id] = st;
   logActivity();
@@ -124,6 +194,7 @@ function route(re, fn) { routes.push([re, fn]); }
 let cleanup = null;
 function navigate() {
   const h = location.hash.replace(/^#/, '') || '/';
+  if (!USER && h !== '/wer') { location.replace('#/wer'); return; }
   if (cleanup) { cleanup(); cleanup = null; }
   for (const [re, fn] of routes) {
     const m = h.match(re);
@@ -167,8 +238,8 @@ route(/^\/$/, () => {
   return {
     tab: 'home',
     html: `<div>
-      <h1 class="large-title" style="margin-top:6px">Lernen</h1>
-      <p class="subtitle">${greet}! ${st ? `🔥 ${st} ${st === 1 ? 'Tag' : 'Tage'} in Folge` : 'Starte heute deine Lernserie.'}</p>
+      <div class="title-row"><h1 class="large-title" style="margin-top:6px">Lernen</h1><a class="user-chip glass press" href="#/wer" aria-label="Profil wechseln">${avatar(USER, 34)}<span>${esc(USER)}</span></a></div>
+      <p class="subtitle">${greet}, ${esc(USER)}! ${st ? `🔥 ${st} ${st === 1 ? 'Tag' : 'Tage'} in Folge` : 'Starte heute deine Lernserie.'}</p>
       <div class="hero glass">
         <div class="grow"><div class="big">${due}</div><div class="lbl">Karten heute fällig · ${all.length} insgesamt</div></div>
         <a class="btn primary press" href="#/heute">${due ? 'Wiederholen' : 'Lernen'}</a>
@@ -339,6 +410,7 @@ function runQuiz(v, questions, backTo, title) {
         if (wrap.dataset.done === '1') return; wrap.dataset.done = '1';
         const j = +b.dataset.j, right = j === q.a;
         if (right) score++; else wrong.push(q);
+        if (q.m) { const qs = (S.quiz[q.m] ||= { a: 0, c: 0 }); qs.a++; if (right) qs.c++; }
         logActivity(); save();
         wrap.querySelectorAll('.opt').forEach(x => { const xj = +x.dataset.j; if (xj === q.a) x.classList.add('correct'); else if (x === b) x.classList.add('wrong'); else x.classList.add('dim'); });
         $('#ex', wrap).innerHTML = `<div class="explain glass"><b class="${right ? 'ok' : 'no'}">${right ? 'Richtig!' : 'Leider falsch.'}</b> ${md(q.e || '')}</div>
@@ -379,7 +451,7 @@ route(/^\/begriffe\/([^/]+)$/, id => {
     const others = shuffle(pool.filter(x => x !== k && x.q !== k.q)).slice(0, 3);
     const opts = [k, ...others];
     const def = k.a.replace(new RegExp(k.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '▢▢▢');
-    return { q: def, o: opts.map(x => '**' + x.q + '**'), a: 0, e: `**${k.q}** – ${chapterLabel(k)}`, label: 'Welcher Begriff passt?' };
+    return { q: def, o: opts.map(x => '**' + x.q + '**'), a: 0, e: `**${k.q}** – ${chapterLabel(k)}`, label: 'Welcher Begriff passt?', m: k.m };
   });
   return runQuiz({ module: m, back: '/m/' + id, navTitle: 'Begriffe · ' + m.title, immersive: true, html: '<div id="qz"></div>' }, qs, '/m/' + id);
 });
@@ -461,6 +533,11 @@ route(/^\/statistik$/, () => {
       </div>
       <div class="caption">Beherrschung je Modul</div>
       <div class="list glass">${MODULES.map(m => { const p = Math.round(mastery(m.allCards) * 100); return `<a class="row" href="#/m/${m.id}"><span class="ri" style="--c1:${m.colors[0]};--c2:${m.colors[1]};font-size:17px">${m.icon}</span><span class="rt"><b>${esc(m.title)}</b><div class="bar" style="margin-top:6px;--c1:${m.colors[0]};--c2:${m.colors[1]}"><i style="width:${p}%"></i></div></span><span class="val">${p}%</span></a>`; }).join('')}</div>
+      <div class="caption">Profil</div>
+      <div class="list glass">
+        <a class="row" href="#/wer">${avatar(USER, 32)}<span class="rt"><b>${esc(USER)}</b><small>Profil wechseln</small></span>${chev}</a>
+        <div class="row"><span class="ri" style="--c1:#64d2ff;--c2:#0a84ff">⇅</span><span class="rt"><b>Abgleich</b><small>${!Sync.on ? 'Noch nicht eingerichtet – nur auf diesem Gerät' : Sync.error ? 'Fehler: ' + esc(Sync.error) : Sync.last ? 'Zuletzt ' + new Date(Sync.last).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : 'Verbunden'}</small></span></div>
+      </div>
       <div class="caption">Darstellung</div>
       <div class="seg glass" id="theme" style="margin:0">${[['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([v, l]) => `<button data-v="${v}" class="${theme() === v ? 'on' : ''}">${l}</button>`).join('')}</div>
       <p class="small-note" style="margin:8px 0 0;text-align:left;padding-left:6px">„Automatisch“ folgt der Einstellung deines iPhones.</p>
@@ -470,7 +547,7 @@ route(/^\/statistik$/, () => {
         <label class="row" style="cursor:pointer"><span class="rt"><b>Fortschritt importieren</b><small>Gesicherte Datei laden</small></span><input type="file" id="imp" accept=".json" hidden></label>
         <button class="row" id="rst" style="width:100%;text-align:left;color:var(--red)"><span class="rt"><b>Fortschritt zurücksetzen</b></span></button>
       </div>
-      <p class="small-note">Dein Fortschritt wird nur auf diesem Gerät gespeichert.</p>
+      <p class="small-note">${Sync.on ? 'Dein Fortschritt wird pro Profil online gespeichert und zwischen Geräten abgeglichen.' : 'Dein Fortschritt wird nur auf diesem Gerät gespeichert.'}</p>
     </div>`,
     mount(root) {
       root.querySelectorAll('#theme button').forEach(b => b.onclick = () => {
@@ -480,12 +557,95 @@ route(/^\/statistik$/, () => {
       });
       $('#exp', root).onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = 'lernen-fortschritt.json'; a.click(); };
       $('#imp', root).onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => { try { const d = JSON.parse(t); if (d.cards) { S = d; save(); toast('Importiert'); navigate(); } } catch { toast('Datei ungültig'); } }); };
-      $('#rst', root).onclick = () => { if (confirm('Gesamten Lernfortschritt löschen?')) { S = { cards: {}, quiz: {}, days: {} }; save(); navigate(); } };
+      $('#rst', root).onclick = () => { if (confirm(`Gesamten Lernfortschritt von ${USER} löschen?`)) { S = emptyState(); save(); navigate(); } };
     }
   };
 });
 
+/* ---- Profile, Zusammenfassung & Ranking ---- */
+function cardPoints(cards) { return cards.reduce((p, c) => p + Math.min(S.cards[c.id]?.b || 0, 4), 0); }
+function summary() {
+  const mods = {}; let points = 0;
+  for (const m of MODULES) {
+    const q = S.quiz[m.id] || { a: 0, c: 0 };
+    const p = cardPoints(m.allCards) + q.c;
+    mods[m.id] = { m: Math.round(mastery(m.allCards) * 1000) / 10, q: q.c, qa: q.a, p, seen: m.allCards.filter(k => S.cards[k.id]).length };
+    points += p;
+  }
+  return { points, streak: streak(), seen: Object.keys(S.cards).length, mods, today: S.days[today()] || 0 };
+}
+function avatar(name, size = 44) {
+  const u = userInfo(name);
+  return `<span class="avatar" style="--uc:${u.color};width:${size}px;height:${size}px;font-size:${size * 0.42}px">${esc(name[0])}</span>`;
+}
+async function login(name) {
+  if (USER && USER !== name) save();
+  USER = name; ls.set('lernen.user', name); loadUser(name);
+  location.hash = '#/';
+  if (Sync.on) { await Sync.pull(); Sync.push(); navigate(); }
+}
+
+route(/^\/wer$/, () => ({
+  back: USER ? '/' : null, title: 'Wer lernt?', immersive: !USER,
+  html: `<div style="padding-top:8vh">
+    <h1 class="large-title" style="text-align:center">Wer lernt?</h1>
+    <p class="subtitle" style="text-align:center">Wähle dein Profil. Dein Fortschritt ${Sync.on ? 'wird auf allen Geräten abgeglichen' : 'wird auf diesem Gerät gespeichert'}.</p>
+    <div class="who">${USERS.map(u => `<button class="who-card glass press" data-u="${esc(u.name)}">${avatar(u.name, 84)}<b>${esc(u.name)}</b>${u.name === USER ? '<small>aktiv</small>' : ''}</button>`).join('')}</div>
+  </div>`,
+  mount(root) { root.querySelectorAll('.who-card').forEach(b => b.onclick = () => login(b.dataset.u)); }
+}));
+
+route(/^\/ranking$/, () => {
+  const v = {
+    tab: 'ranking',
+    html: `<div><h1 class="large-title">Ranking</h1><p class="subtitle" id="rk-sub">${USERS.map(u => esc(u.name)).join(' vs. ')}</p><div id="rk"><div class="empty">Lade …</div></div></div>`
+  };
+  v.mount = root => {
+    const box = $('#rk', root);
+    async function load() {
+      let rows;
+      if (Sync.on) { await Sync.push(); rows = await Sync.all(); }
+      if (!rows) {
+        box.innerHTML = `<div class="glass prose">${Sync.on ? `<b>Keine Verbindung.</b> ${esc(Sync.error || '')}<br>Das Ranking braucht Internet.` : '<b>Gemeinsamer Speicher noch nicht eingerichtet.</b><br>Sobald er verbunden ist, siehst du hier, wer in welchem Modul vorne liegt.'}</div>`;
+        return;
+      }
+      const by = Object.fromEntries(rows.map(r => [r.name, r]));
+      const people = USERS.map(u => ({ u, s: by[u.name]?.summary || null, at: by[u.name]?.updated_at }));
+      const tot = people.map(p => p.s?.points || 0);
+      const lead = tot[0] === tot[1] ? -1 : tot[0] > tot[1] ? 0 : 1;
+      const wins = [0, 0];
+      const modRows = MODULES.map(m => {
+        const vals = people.map(p => p.s?.mods?.[m.id] || { m: 0, q: 0, p: 0 });
+        const w = vals[0].p === vals[1].p ? -1 : vals[0].p > vals[1].p ? 0 : 1;
+        if (w >= 0) wins[w]++;
+        return `<div class="rk-mod glass">
+          <div class="rk-head"><span class="ri" style="--c1:${m.colors[0]};--c2:${m.colors[1]};font-size:17px">${m.icon}</span><b>${esc(m.title)}</b>${w >= 0 ? `<span class="crown" style="--uc:${people[w].u.color}">👑 ${esc(people[w].u.name)}</span>` : '<span class="crown tie">Gleichstand</span>'}</div>
+          ${people.map((p, i) => `<div class="rk-row"><span class="rk-name">${esc(p.u.name)}</span><div class="bar rk-bar"><i style="width:${vals[i].m}%;background:${p.u.color}"></i></div><span class="rk-val">${Math.round(vals[i].m)}%<small>${vals[i].p} P</small></span></div>`).join('')}
+        </div>`;
+      }).join('');
+      box.innerHTML = `
+        <div class="duel glass">
+          ${people.map((p, i) => `<div class="duel-p ${lead === i ? 'lead' : ''}">${lead === i ? '<span class="duel-crown">👑</span>' : ''}${avatar(p.u.name, 64)}<b>${esc(p.u.name)}</b><span class="duel-pts">${tot[i]}</span><small>Punkte · 🔥 ${p.s?.streak || 0}</small><small>${wins[i]} ${wins[i] === 1 ? 'Modul' : 'Module'} vorne</small></div>`).join('<div class="duel-vs">vs</div>')}
+        </div>
+        <p class="small-note" style="margin:10px 0 0">${lead < 0 ? 'Gleichstand!' : `${esc(people[lead].u.name)} führt mit ${Math.abs(tot[0] - tot[1])} Punkten.`} Punkte = Lernstufe je Karte (max. 4) + richtige Quizantworten.</p>
+        <div class="caption">Module</div>
+        <div class="stack">${modRows}</div>
+        <p class="small-note">${people.map(p => `${esc(p.u.name)}: ${p.at ? 'zuletzt ' + new Date(p.at).toLocaleString('de-DE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'noch nicht gelernt'}`).join(' · ')}</p>
+        <button class="btn block press glass" id="rk-reload">Aktualisieren</button>`;
+      $('#rk-reload', box).onclick = () => { box.innerHTML = '<div class="empty">Lade …</div>'; load(); };
+    }
+    load();
+  };
+  return v;
+});
+
 window.addEventListener('hashchange', navigate);
 navigate();
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible' && Sync.on && USER) { if (await Sync.pull()) { const h = location.hash; if (!/lernen|quiz|begriffe/.test(h)) navigate(); } }
+  if (document.visibilityState === 'hidden' && Sync.on) Sync.push();
+});
+if (Sync.on && USER) Sync.pull().then(ok => { if (ok && !/lernen|quiz|begriffe/.test(location.hash)) navigate(); Sync.push(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');

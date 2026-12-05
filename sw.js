@@ -1,5 +1,5 @@
 // Offline-Cache: erst Netz (immer aktuelle Version), bei fehlender Verbindung aus dem Cache.
-const CACHE = 'lernen-v5';
+const CACHE = 'lernen-v6';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())

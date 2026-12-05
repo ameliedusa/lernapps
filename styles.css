@@ -214,3 +214,32 @@ mark{background:color-mix(in srgb,var(--orange) 40%,transparent);color:inherit;b
 .small-note{font-size:13px;color:var(--text2);text-align:center;margin:18px 0}
 .chip{display:inline-block;font-size:12px;font-weight:600;padding:3px 9px;border-radius:999px;background:rgba(120,120,128,.16);color:var(--text2);margin:2px 4px 2px 0}
 .toast{position:fixed;left:50%;top:calc(var(--safe-t) + 12px);transform:translateX(-50%);padding:10px 18px;border-radius:999px;z-index:50;font-weight:600;font-size:15px;animation:pop .3s}
+
+/* --- Profile & Ranking --- */
+.avatar{display:inline-grid;place-items:center;border-radius:50%;flex:none;font-weight:700;color:#fff;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--uc) 70%,#fff),var(--uc));
+  box-shadow:0 6px 16px color-mix(in srgb,var(--uc) 40%,transparent), inset 0 1px 0 rgba(255,255,255,.5)}
+.title-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.user-chip{display:flex;align-items:center;gap:8px;padding:4px 12px 4px 4px;border-radius:999px;font-weight:600;font-size:15px;margin-top:6px}
+.who{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:26px}
+.who-card{display:flex;flex-direction:column;align-items:center;gap:10px;padding:26px 10px 22px;font-size:19px}
+.who-card small{font-size:12px;color:var(--text2);font-weight:600;margin-top:-6px}
+.duel{display:flex;align-items:stretch;padding:20px 10px 18px;gap:4px}
+.duel-p{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;position:relative;padding-top:6px}
+.duel-p b{font-size:17px;margin-top:4px}
+.duel-p small{color:var(--text2);font-size:12.5px}
+.duel-pts{font-size:34px;font-weight:800;letter-spacing:-.5px;line-height:1.05}
+.duel-p.lead .duel-pts{background:linear-gradient(90deg,#ff9f0a,#ff375f);-webkit-background-clip:text;background-clip:text;color:transparent}
+.duel-crown{position:absolute;top:-14px;font-size:22px}
+.duel-vs{align-self:center;font-weight:800;color:var(--text3);font-size:14px}
+.rk-mod{padding:14px 16px}
+.rk-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.rk-head b{flex:1;font-weight:600;font-size:15.5px}
+.crown{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:color-mix(in srgb,var(--uc) 18%,transparent);color:var(--uc);white-space:nowrap}
+.crown.tie{--uc:#8e8e93}
+.rk-row{display:flex;align-items:center;gap:10px;margin:6px 0}
+.rk-name{width:56px;font-size:13.5px;color:var(--text2);font-weight:600}
+.rk-bar{flex:1;height:8px}
+.rk-val{width:56px;text-align:right;font-weight:700;font-size:14px;font-variant-numeric:tabular-nums}
+.rk-val small{display:block;font-size:11px;color:var(--text2);font-weight:600}
+.tabbar a{font-size:10px}
