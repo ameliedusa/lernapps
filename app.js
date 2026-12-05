@@ -26,6 +26,7 @@ const INTERVALS = [0, 1, 2, 4, 8, 16, 32]; // Tage je Box
 let S;
 try { S = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { S = {}; }
 S.cards ||= {}; S.quiz ||= {}; S.days ||= {};
+function theme() { try { return localStorage.getItem('lernen.theme') || 'auto'; } catch { return 'auto'; } }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} }
 const DAY = 864e5;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -33,11 +34,34 @@ const today = () => new Date().toISOString().slice(0, 10);
 function cardState(id) { return S.cards[id]; }
 function isDue(card) { const st = S.cards[card.id]; return st && st.d <= Date.now(); }
 function isNew(card) { return !S.cards[card.id]; }
-function grade(card, ok) {
+// Bewertung: 0 = Nochmal, 1 = Schwer, 2 = Gut, 3 = Einfach
+const GRADES = [
+  { key: 'again', label: 'Nochmal', cls: 'bad' },
+  { key: 'hard', label: 'Schwer', cls: 'hard' },
+  { key: 'good', label: 'Gut', cls: 'good' },
+  { key: 'easy', label: 'Einfach', cls: 'easy' }
+];
+const MAXBOX = INTERVALS.length - 1;
+function schedule(card, level) {
+  const b = S.cards[card.id]?.b || 0;
+  if (level === 0) return { b: 0, days: 0 };                                   // in 5 Minuten wieder
+  if (level === 1) return { b, days: b === 0 ? 1 / 24 : Math.max(1, Math.round(INTERVALS[b] / 2)) }; // kein Aufstieg
+  const nb = Math.min(b + (level === 3 ? 2 : 1), MAXBOX);
+  return { b: nb, days: INTERVALS[nb] * (level === 3 && nb === MAXBOX ? 1.5 : 1) };
+}
+function intervalLabel(card, level) {
+  const { days } = schedule(card, level);
+  if (!days) return '5 Min';
+  if (days < 1) return Math.round(days * 24) + ' Std';
+  if (days < 7) return days + ' T';
+  if (days < 30) return Math.round(days / 7) + ' Wo';
+  return Math.round(days / 30) + ' Mon';
+}
+function grade(card, level) {
   const st = S.cards[card.id] || { b: 0, d: 0, n: 0 };
-  st.n++;
-  st.b = ok ? Math.min(st.b + 1, INTERVALS.length - 1) : 0;
-  st.d = ok ? Date.now() + INTERVALS[st.b] * DAY - 3600e3 : Date.now() + 60e3 * 5;
+  const { b, days } = schedule(card, level);
+  st.n++; st.b = b; st.g = level;
+  st.d = days ? Date.now() + days * DAY - 3600e3 : Date.now() + 60e3 * 5;
   S.cards[card.id] = st;
   logActivity();
   save();
@@ -226,7 +250,7 @@ route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => {
   let deck = buildDeck(sc.cards);
   let extra = false;
   if (!deck.length) { deck = shuffle(sc.cards).slice(0, 20); extra = true; }
-  const total = deck.length; let i = 0, ok = 0, again = [];
+  let total = deck.length, i = 0, tally = [0, 0, 0, 0], again = [];
   const v = { module: sc.module, back: sc.back, navTitle: sc.label, immersive: true, html: '<div id="fcwrap"></div>' };
   v.mount = root => {
     const wrap = $('#fcwrap', root);
@@ -239,11 +263,11 @@ route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => {
         <div class="session-top"><div class="bar"><i style="width:${(i / deck.length) * 100}%"></i></div><span class="cnt">${i + 1} / ${deck.length}</span></div>
         ${extra && i === 0 ? '<p class="small-note" style="margin-top:0">Nichts fällig – freie Wiederholung.</p>' : ''}
         <div class="stage"><div class="fc" id="fc">
-          <span class="swipe-lbl l">NOCHMAL</span><span class="swipe-lbl r">GEWUSST</span>
+          <span class="swipe-lbl l">NOCHMAL</span><span class="swipe-lbl r">GUT</span>
           <div class="face front glass strong"><div class="tag">${esc(chapterLabel(k))} · ${tag}</div><div class="qtext">${md(k.q)}</div><div class="hint">Tippen zum Umdrehen</div></div>
-          <div class="face back glass strong"><div class="tag">${md(k.q)}</div><div class="atext">${md(k.a)}</div><div class="hint">Wischen: ← nochmal · gewusst →</div></div>
+          <div class="face back glass strong"><div class="tag">${md(k.q)}</div><div class="atext">${md(k.a)}</div><div class="hint">Wischen: ← nochmal · gut →</div></div>
         </div></div>
-        <div class="grade"><button class="btn bad press" id="bad">Nochmal</button><button class="btn good press" id="good">Gewusst</button></div>`;
+        <div class="grade4">${GRADES.map((g, l) => `<button class="btn ${g.cls} press" data-l="${l}" id="g${l}">${g.label}<small>${intervalLabel(k, l)}</small></button>`).join('')}</div>`;
       renderMath(wrap);
       const fc = $('#fc', wrap);
       let flipped = false, sx = 0, dx = 0, drag = false, moved = false;
@@ -257,31 +281,32 @@ route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => {
       });
       const end = () => {
         if (!drag) return; drag = false; fc.classList.remove('dragging');
-        if (Math.abs(dx) > 110) { answer(dx > 0, dx > 0 ? 1 : -1); }
+        if (Math.abs(dx) > 110) { answer(dx > 0 ? 2 : 0); }
         else { fc.style.transform = ''; fc.querySelectorAll('.swipe-lbl').forEach(x => x.style.opacity = 0); }
         setTimeout(() => moved = false, 30);
       };
       fc.addEventListener('pointerup', end); fc.addEventListener('pointercancel', end); fc.addEventListener('pointerleave', end);
-      $('#bad', wrap).onclick = () => answer(false, -1);
-      $('#good', wrap).onclick = () => answer(true, 1);
-      function answer(good, dir) {
-        grade(k, good); if (good) ok++; else again.push(k);
+      wrap.querySelectorAll('.grade4 .btn').forEach(b => b.onclick = () => answer(+b.dataset.l));
+      function answer(level) {
+        const dir = level === 0 ? -1 : 1;
+        grade(k, level); tally[level]++; if (level === 0) again.push(k);
         fc.style.transition = 'transform .35s ease, opacity .35s';
         fc.style.transform = `translateX(${dir * 120}%) rotate(${dir * 12}deg) ${flipped ? 'rotateY(180deg)' : ''}`; fc.style.opacity = 0;
         setTimeout(() => { i++; render(); }, 260);
       }
     }
     function finish() {
-      const pct = Math.round(ok / total * 100);
-      wrap.innerHTML = resultHTML(pct, 'Runde geschafft!', `${ok} von ${total} gewusst. Falsche Karten kommen gleich nochmal dran.`) +
-        `<div class="stack">${again.length ? `<button class="btn primary block press" id="again">Falsche wiederholen (${again.length})</button>` : ''}
+      const pct = Math.round((tally[1] * 0.5 + tally[2] + tally[3]) / total * 100);
+      wrap.innerHTML = resultHTML(pct, 'Runde geschafft!', `${total - tally[0]} von ${total} gewusst.${tally[0] ? ' Die Nochmal-Karten kommen in 5 Minuten wieder.' : ''}`) +
+        `<div class="tally">${GRADES.map((g, l) => `<span class="chip">${g.label}: ${tally[l]}</span>`).join('')}</div>` +
+        `<div class="stack">${again.length ? `<button class="btn primary block press" id="again">Nochmal-Karten jetzt wiederholen (${again.length})</button>` : ''}
          <a class="btn tinted block press glass" href="#${location.hash.slice(1)}" id="more">Nächste Runde</a>
          <a class="btn block press glass" href="#${sc.back}">Fertig</a></div>`;
       $('#more', wrap).onclick = e => { e.preventDefault(); navigate(); };
       animateRing(wrap);
-      const ag = $('#again', wrap); if (ag) ag.onclick = () => { deck = shuffle(again); again = []; i = 0; ok = 0; render(); };
+      const ag = $('#again', wrap); if (ag) ag.onclick = () => { deck = shuffle(again); again = []; i = 0; total = deck.length; tally = [0, 0, 0, 0]; render(); };
     }
-    const onKey = e => { if (e.key === ' ') { $('#fc')?.click(); e.preventDefault(); } if (e.key === 'ArrowRight') $('#good')?.click(); if (e.key === 'ArrowLeft') $('#bad')?.click(); };
+    const onKey = e => { if (e.key === ' ') { $('#fc')?.click(); e.preventDefault(); } if (e.key === 'ArrowRight') $('#g2')?.click(); if (e.key === 'ArrowLeft') $('#g0')?.click(); if ('1234'.includes(e.key) && e.key.length === 1) $('#g' + (e.key - 1))?.click(); };
     document.addEventListener('keydown', onKey);
     render();
     return () => document.removeEventListener('keydown', onKey);
@@ -428,7 +453,7 @@ route(/^\/statistik$/, () => {
   return {
     tab: 'statistik',
     html: `<div>
-      <h1 class="large-title">Fortschritt</h1>
+      <h1 class="large-title">Mehr</h1>
       <p class="subtitle">🔥 ${streak()} ${streak() === 1 ? 'Tag' : 'Tage'} Serie · ${seen} von ${all.length} Karten gesehen</p>
       <div class="glass" style="padding:18px 16px 12px">
         <div style="font-weight:600;margin-bottom:10px">Letzte 14 Tage</div>
@@ -436,6 +461,9 @@ route(/^\/statistik$/, () => {
       </div>
       <div class="caption">Beherrschung je Modul</div>
       <div class="list glass">${MODULES.map(m => { const p = Math.round(mastery(m.allCards) * 100); return `<a class="row" href="#/m/${m.id}"><span class="ri" style="--c1:${m.colors[0]};--c2:${m.colors[1]};font-size:17px">${m.icon}</span><span class="rt"><b>${esc(m.title)}</b><div class="bar" style="margin-top:6px;--c1:${m.colors[0]};--c2:${m.colors[1]}"><i style="width:${p}%"></i></div></span><span class="val">${p}%</span></a>`; }).join('')}</div>
+      <div class="caption">Darstellung</div>
+      <div class="seg glass" id="theme" style="margin:0">${[['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([v, l]) => `<button data-v="${v}" class="${theme() === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <p class="small-note" style="margin:8px 0 0;text-align:left;padding-left:6px">„Automatisch“ folgt der Einstellung deines iPhones.</p>
       <div class="caption">Daten</div>
       <div class="list glass noicon">
         <button class="row" id="exp" style="width:100%;text-align:left"><span class="rt"><b>Fortschritt exportieren</b><small>Als Datei sichern</small></span></button>
@@ -445,6 +473,11 @@ route(/^\/statistik$/, () => {
       <p class="small-note">Dein Fortschritt wird nur auf diesem Gerät gespeichert.</p>
     </div>`,
     mount(root) {
+      root.querySelectorAll('#theme button').forEach(b => b.onclick = () => {
+        try { localStorage.setItem('lernen.theme', b.dataset.v); } catch {}
+        window.applyTheme && applyTheme(b.dataset.v);
+        root.querySelectorAll('#theme button').forEach(x => x.classList.toggle('on', x === b));
+      });
       $('#exp', root).onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = 'lernen-fortschritt.json'; a.click(); };
       $('#imp', root).onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => { try { const d = JSON.parse(t); if (d.cards) { S = d; save(); toast('Importiert'); navigate(); } } catch { toast('Datei ungültig'); } }); };
       $('#rst', root).onclick = () => { if (confirm('Gesamten Lernfortschritt löschen?')) { S = { cards: {}, quiz: {}, days: {} }; save(); navigate(); } };

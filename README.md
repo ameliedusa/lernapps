@@ -2,7 +2,7 @@
 
 Lern-App im iOS-Stil (Liquid Glass) für alle Module des Semesters. Läuft im Browser und lässt sich auf dem iPhone über **Teilen → Zum Home-Bildschirm** wie eine App installieren (offline-fähig).
 
-**Live:** https://velionex.de
+**Live:** https://ameliedusa.github.io/lernapps/
 
 ## Module
 - Datenbanken
