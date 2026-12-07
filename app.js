@@ -268,6 +268,7 @@ route(/^\/m\/([^/]+)$/, id => {
         <a class="tile glass press" href="#/quiz/${m.id}"><span class="ti">✅</span>Quiz<small>${m.allQuiz.length} Fragen</small></a>
         <a class="tile glass press" href="#/begriffe/${m.id}"><span class="ti">🔤</span>Begriffe<small>${terms} Defs</small></a>
       </div>
+      <a class="row glass press" style="border-radius:18px;margin-top:10px" href="#/durch/${m.id}"><span class="ri" style="--c1:${m.colors[0]};--c2:${m.colors[1]}">🔁</span><span class="rt"><b>Alle Karten durchgehen</b><small>${m.allCards.length} Karten gemischt, egal ob fällig</small></span>${chev}</a>
       <a class="row glass press" style="border-radius:18px;margin-top:10px" href="#/glossar/${m.id}"><span class="ri" style="--c1:${m.colors[0]};--c2:${m.colors[1]}">Aa</span><span class="rt"><b>Glossar & Nachschlagen</b><small>Alle Definitionen durchsuchen</small></span>${chev}</a>
       <div class="caption">Kapitel</div>
       <div class="list glass">${m.chapters.map((c, i) => {
@@ -291,6 +292,7 @@ route(/^\/m\/([^/]+)\/c\/([^/]+)$/, (id, cid) => {
         <a class="btn primary press" href="#/lernen/${id}/${cid}">🗂️ Karten (${c.cards.length})</a>
         <a class="btn press glass" href="#/quiz/${id}/${cid}" ${c.quiz.length ? '' : 'disabled'}>✅ Quiz (${c.quiz.length})</a>
       </div>
+      <a class="row glass press" style="border-radius:18px;margin:0 0 14px" href="#/durch/${id}/${cid}"><span class="ri" style="--c1:${m.colors[0]};--c2:${m.colors[1]}">🔁</span><span class="rt"><b>Alle Karten durchgehen</b><small>Alle ${c.cards.length} Karten dieses Kapitels</small></span>${chev}</a>
       <div class="caption" style="margin-top:8px">Zusammenfassung</div>
       <div class="prose glass">${md(c.summary.map(s => '- ' + s).join('\n'))}</div>
       <div class="caption">Definitionen & Fakten</div>
@@ -316,13 +318,15 @@ function scopeOf(id, cid) {
 }
 function chapterLabel(card) { const m = MOD[card.m]; const c = m.chapters.find(x => x.id === card.c); return (MODULES.length && card ? m.short + ' · ' : '') + c.title; }
 
-route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => {
+route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => session(id, cid, false));
+route(/^\/durch\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => session(id, cid, true));
+function session(id, cid, all) {
   const sc = scopeOf(id, cid); if (!sc) return null;
-  let deck = buildDeck(sc.cards);
+  let deck = all ? shuffle(sc.cards.slice()) : buildDeck(sc.cards);
   let extra = false;
   if (!deck.length) { deck = shuffle(sc.cards).slice(0, 20); extra = true; }
   let total = deck.length, i = 0, tally = [0, 0, 0, 0], again = [];
-  const v = { module: sc.module, back: sc.back, navTitle: sc.label, immersive: true, html: '<div id="fcwrap"></div>' };
+  const v = { module: sc.module, back: sc.back, navTitle: all ? 'Alle Karten · ' + sc.label : sc.label, immersive: true, html: '<div id="fcwrap"></div>' };
   v.mount = root => {
     const wrap = $('#fcwrap', root);
     function render() {
@@ -371,7 +375,8 @@ route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => {
       wrap.innerHTML = resultHTML(pct, 'Runde geschafft!', `${total - tally[0]} von ${total} gewusst.${tally[0] ? ' Die Nochmal-Karten kommen in 5 Minuten wieder.' : ''}`) +
         `<div class="tally">${GRADES.map((g, l) => `<span class="chip">${g.label}: ${tally[l]}</span>`).join('')}</div>` +
         `<div class="stack">${again.length ? `<button class="btn primary block press" id="again">Nochmal-Karten jetzt wiederholen (${again.length})</button>` : ''}
-         <a class="btn tinted block press glass" href="#${location.hash.slice(1)}" id="more">Nächste Runde</a>
+         <a class="btn tinted block press glass" href="#${location.hash.slice(1)}" id="more">${all ? 'Alle nochmal durchgehen' : 'Nächste Runde'}</a>
+         ${all ? '' : `<a class="btn block press glass" href="#${location.hash.slice(1).replace('/lernen/', '/durch/')}">Alle ${sc.cards.length} Karten durchgehen</a>`}
          <a class="btn block press glass" href="#${sc.back}">Fertig</a></div>`;
       $('#more', wrap).onclick = e => { e.preventDefault(); navigate(); };
       animateRing(wrap);
@@ -383,7 +388,7 @@ route(/^\/lernen\/([^/]+)(?:\/([^/]+))?$/, (id, cid) => {
     return () => document.removeEventListener('keydown', onKey);
   };
   return v;
-});
+}
 
 function animateRing(root) { requestAnimationFrame(() => setTimeout(() => { const r = $('#ringc', root); if (r) { r.style.transition = 'stroke-dashoffset 1s cubic-bezier(.2,.8,.2,1)'; r.style.strokeDashoffset = r.dataset.to; } }, 50)); }
 function resultHTML(pct, title, text) {
@@ -505,6 +510,7 @@ route(/^\/heute$/, () => {
       <p class="subtitle">${new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
       <div class="hero glass"><div class="grow"><div class="big">${due}</div><div class="lbl">fällige Wiederholungen</div></div>
         <a class="btn primary press" href="#/lernen/alle">${due ? 'Alle wiederholen' : 'Gemischt lernen'}</a></div>
+      <a class="row glass press" style="border-radius:18px;margin-top:10px" href="#/durch/alle"><span class="ri">🔁</span><span class="rt"><b>Alle Karten durchgehen</b><small>${all.length} Karten aus allen Modulen</small></span>${chev}</a>
       <div class="caption">Pro Modul</div>
       <div class="list glass">${MODULES.map(m => {
         const d = dueCount(m.allCards), n = m.allCards.filter(isNew).length;
@@ -643,9 +649,9 @@ window.addEventListener('hashchange', navigate);
 navigate();
 
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState === 'visible' && Sync.on && USER) { if (await Sync.pull()) { const h = location.hash; if (!/lernen|quiz|begriffe/.test(h)) navigate(); } }
+  if (document.visibilityState === 'visible' && Sync.on && USER) { if (await Sync.pull()) { const h = location.hash; if (!/lernen|durch|quiz|begriffe/.test(h)) navigate(); } }
   if (document.visibilityState === 'hidden' && Sync.on) Sync.push();
 });
-if (Sync.on && USER) Sync.pull().then(ok => { if (ok && !/lernen|quiz|begriffe/.test(location.hash)) navigate(); Sync.push(); });
+if (Sync.on && USER) Sync.pull().then(ok => { if (ok && !/lernen|durch|quiz|begriffe/.test(location.hash)) navigate(); Sync.push(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
